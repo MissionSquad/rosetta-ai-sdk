@@ -375,3 +375,16 @@ describe('listModelsForProvider', () => {
     })
   })
 })
+
+it('rejects redirects on Azure deployment discovery', async () => {
+  const url = 'https://resource.example/openai/deployments'
+  const transport = jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{"data":[]}'))
+  try {
+    await listModelsForProvider(Provider.OpenAI, {
+      apiKey: 'fixture', isAzureOpenAI: true, sourceConfig: { type: 'apiEndpoint', url }
+    })
+    expect(transport).toHaveBeenCalledWith(url, expect.objectContaining({ redirect: 'error' }))
+  } finally {
+    transport.mockRestore()
+  }
+})

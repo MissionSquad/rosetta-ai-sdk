@@ -141,6 +141,7 @@ export async function listModelsForProvider(
           try {
             console.log(`RosettaAI: Fetching Azure OpenAI deployments from: ${finalUrl}`)
             const response = await fetch(finalUrl, {
+              redirect: 'error',
               method: 'GET',
               headers: {
                 Accept: 'application/json',

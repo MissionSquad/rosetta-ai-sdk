@@ -46,6 +46,7 @@ export class OpenAICompatibleMapper extends BaseCustomMapper {
       baseURL: config.baseURL, // Use the custom provider's base URL
       maxRetries: config.defaultMaxRetries ?? 2,
       timeout: config.defaultTimeoutMs ?? 60 * 1000,
+      fetch: (input, init) => fetch(input, { ...init, redirect: 'error' }),
       dangerouslyAllowBrowser: false // Ensure this is false for backend usage
     })
   }
