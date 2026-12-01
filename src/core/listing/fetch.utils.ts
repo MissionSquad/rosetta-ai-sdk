@@ -129,6 +129,7 @@ export async function fetchAndValidateModelsFromApi(
 
   try {
     const response = await fetch(finalUrl, {
+      redirect: 'error',
       method: 'GET',
       headers: headers
     })

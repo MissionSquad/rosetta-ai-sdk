@@ -54,6 +54,7 @@ describe('fetchAndValidateModelsFromApi', () => {
     const result: RosettaModelList = await fetchAndValidateModelsFromApi(testUrl, testProvider, testApiKey)
 
     expect(mockFetch).toHaveBeenCalledWith(testUrl, {
+      redirect: 'error',
       method: 'GET',
       headers: {
         Authorization: `Bearer ${testApiKey}`,

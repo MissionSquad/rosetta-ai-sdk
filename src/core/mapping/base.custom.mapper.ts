@@ -254,7 +254,7 @@ export abstract class BaseCustomMapper implements IProviderMapper {
     }
 
     try {
-      const response = await fetch(url, { ...options, headers })
+      const response = await fetch(url, { ...options, headers, redirect: 'error' })
       if (!response.ok) {
         // Throw a generic error that wrapProviderError can handle
         const errorBody = await response.text().catch(() => 'Failed to read error body')
