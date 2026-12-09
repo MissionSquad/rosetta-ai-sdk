@@ -75,6 +75,11 @@ function mapTtsOutputFormat(
     case 'pcm':
       // Default to telephony-friendly PCM if unspecified
       return 'pcm_16000'
+    case 'mulaw':
+      // G.711 telephony formats are fixed at 8 kHz
+      return 'ulaw_8000'
+    case 'alaw':
+      return 'alaw_8000'
     case 'aac':
     case 'flac':
       console.warn(`[elevenlabs] responseFormat '${fmt}' not supported by ElevenLabs outputFormat tokens; using SDK default.`)
