@@ -53,6 +53,7 @@ import { prepareAudioUpload } from './utils'
 import { listModelsForProvider } from './listing/model.lister'
 import { mergeAnthropicBetas } from './mapping/anthropic.capabilities'
 import * as GroqAudioMapper from './mapping/groq.audio.mapper'
+import * as GoogleAudioMapper from './mapping/google.audio.mapper'
 import * as OpenAIResponsesMapper from './mapping/openai.responses.mapper'
 import {
   generateViaOpenAIResponses,
@@ -166,6 +167,8 @@ export class RosettaAI {
       defaultTtsModels: {
         [Provider.OpenAI]: config.defaultTtsModels?.[Provider.OpenAI] ?? loadEnv('ROSETTA_DEFAULT_TTS_OPENAI_MODEL'),
         [Provider.Groq]: config.defaultTtsModels?.[Provider.Groq] ?? loadEnv('ROSETTA_DEFAULT_TTS_GROQ_MODEL'),
+        [Provider.Google]:
+          config.defaultTtsModels?.[Provider.Google] ?? loadEnv('ROSETTA_DEFAULT_TTS_GOOGLE_MODEL'),
         ...config.defaultTtsModels
       },
       defaultSttModels: {
@@ -1033,14 +1036,14 @@ export class RosettaAI {
     }
   }
 
-  /** Generates speech audio. Supports built-in (OpenAI) and custom providers. */
+  /** Generates speech audio. Supports built-in (OpenAI, Groq, Google) and custom providers. */
   public async generateSpeech(params: SpeechParams): Promise<Buffer> {
     const providerKey = params.provider
 
     // Check for known unsupported built-in providers first
     if (this.isBuiltInProvider(providerKey)) {
       const provider = providerKey as Provider
-      if (![Provider.OpenAI, Provider.Groq].includes(provider)) {
+      if (![Provider.OpenAI, Provider.Groq, Provider.Google].includes(provider)) {
         throw new UnsupportedFeatureError(provider, 'Text-to-Speech')
       }
     }
@@ -1054,7 +1057,7 @@ export class RosettaAI {
       const model =
         params.model ??
         (isCustom ? customConfig?.defaultTtsModel : this.config.defaultTtsModels?.[providerKey as Provider.OpenAI]) ??
-        (providerKey === Provider.OpenAI ? 'tts-1' : undefined) // Default for OpenAI
+        this.fallbackTtsModel(providerKey)
 
       if (!model && providerKey === Provider.OpenAI) {
         // This case should technically be covered by the default 'tts-1' above, but added for clarity
@@ -1080,11 +1083,16 @@ export class RosettaAI {
           model: effectiveParams.model!, // Model is guaranteed by checks above for OpenAI
           input: effectiveParams.input,
           voice: effectiveParams.voice as OpenAI.Audio.Speech.SpeechCreateParams['voice'],
-          response_format: effectiveParams.responseFormat ?? 'mp3',
+          response_format: this.toOpenAISpeechFormat(effectiveParams.responseFormat),
           speed: effectiveParams.speed ?? 1.0
         }
         const response = await (client as OpenAI | AzureOpenAI).audio.speech.create(ttsParams)
         return Buffer.from(await response.arrayBuffer())
+      } else if (providerKey === Provider.Google) {
+        // Built-in Google Execution Path (Interactions API over REST)
+        return await GoogleAudioMapper.generateGoogleSpeech(effectiveParams, this.config.googleApiKey, {
+          signal: AbortSignal.timeout(this.config.defaultTimeoutMs ?? 60 * 1000)
+        })
       } else if (providerKey === Provider.Groq) {
         // Built-in Groq Execution Path
         const client = this.getClientForProvider(Provider.Groq)
@@ -1103,7 +1111,27 @@ export class RosettaAI {
     }
   }
 
-  /** Generates streaming speech audio. Supports built-in (OpenAI) and custom providers. */
+  /** @internal TTS model used when neither the call nor the configuration names one. */
+  private fallbackTtsModel(providerKey: ProviderKey): string | undefined {
+    if (providerKey === Provider.OpenAI) return 'tts-1'
+    if (providerKey === Provider.Google) return GoogleAudioMapper.DEFAULT_GOOGLE_TTS_MODEL
+    return undefined
+  }
+
+  /**
+   * @internal Narrows a speech format to the ones OpenAI's speech endpoint accepts.
+   * @throws {UnsupportedFeatureError} For the G.711 telephony formats, which OpenAI cannot produce.
+   */
+  private toOpenAISpeechFormat(
+    format: SpeechParams['responseFormat']
+  ): NonNullable<OpenAI.Audio.Speech.SpeechCreateParams['response_format']> {
+    if (format === 'mulaw' || format === 'alaw') {
+      throw new UnsupportedFeatureError(Provider.OpenAI, `Text-to-Speech audio format '${format}'`)
+    }
+    return format ?? 'mp3'
+  }
+
+  /** Generates streaming speech audio. Supports built-in (OpenAI, Google) and custom providers. */
   public streamSpeech(params: SpeechParams): CancellableAsyncIterable<AudioStreamChunk> {
     return this.createCancellableStream<AudioStreamChunk>((abortSignal, registerAbort) =>
       this.streamSpeechInternal(params, abortSignal, registerAbort)
@@ -1133,7 +1161,7 @@ export class RosettaAI {
       model =
         params.model ??
         (isCustom ? customConfig?.defaultTtsModel : this.config.defaultTtsModels?.[providerKey as Provider.OpenAI]) ??
-        (providerKey === Provider.OpenAI ? 'tts-1' : undefined)
+        this.fallbackTtsModel(providerKey)
 
       if (!model && providerKey === Provider.OpenAI) {
         throw new ConfigurationError(`TTS model must be specified for provider ${providerKey} (or set a default).`)
@@ -1160,7 +1188,7 @@ export class RosettaAI {
           model: effectiveParams.model!,
           input: effectiveParams.input,
           voice: effectiveParams.voice as OpenAI.Audio.Speech.SpeechCreateParams['voice'],
-          response_format: effectiveParams.responseFormat ?? 'mp3',
+          response_format: this.toOpenAISpeechFormat(effectiveParams.responseFormat),
           speed: effectiveParams.speed ?? 1.0
         }
         const response = await (client as OpenAI | AzureOpenAI).audio.speech.create(ttsParams, {
@@ -1186,6 +1214,11 @@ export class RosettaAI {
         if (!abortSignal.aborted) {
           yield { type: 'audio_stop' }
         }
+      } else if (providerKey === Provider.Google) {
+        // Built-in Google Execution Path (Interactions API over REST); the abort signal cancels the request
+        yield* GoogleAudioMapper.streamGoogleSpeech(effectiveParams, this.config.googleApiKey, {
+          signal: abortSignal
+        })
       } else {
         throw new UnsupportedFeatureError(providerKey, 'Streaming Text-to-Speech')
       }
@@ -1465,7 +1498,8 @@ export class RosettaAI {
   }
 
   /**
-   * Lists the available voices for a specific configured provider (custom providers only in v1).
+   * Lists the available voices for a specific configured provider: Google among the built-in
+   * providers, and any custom provider whose mapper supports voice listing.
    *
    * @param providerKey The provider key (built-in or custom) for which to list voices.
    * @returns A promise resolving to a provider-agnostic list of voices.
@@ -1481,8 +1515,13 @@ export class RosettaAI {
       throw new ConfigurationError(`Provider '${providerKey}' is not configured in this RosettaAI instance.`)
     }
 
-    // Built-in providers currently do not expose a unified voice catalog API in v1
+    // Google is the only built-in provider with a voice catalog API
     if (this.isBuiltInProvider(providerKey)) {
+      if (providerKey === Provider.Google) {
+        return await GoogleAudioMapper.listGoogleVoices(this.config.googleApiKey, {
+          signal: AbortSignal.timeout(this.config.defaultTimeoutMs ?? 60 * 1000)
+        })
+      }
       throw new UnsupportedFeatureError(providerKey as Provider, 'Voice Listing')
     }
 
@@ -1741,10 +1780,10 @@ export class RosettaAI {
     ) {
       throw new UnsupportedFeatureError(provider, featureName)
     }
-    if (featureName === 'Text-to-Speech' && ![Provider.OpenAI, Provider.Groq].includes(provider)) {
+    if (featureName === 'Text-to-Speech' && ![Provider.OpenAI, Provider.Groq, Provider.Google].includes(provider)) {
       throw new UnsupportedFeatureError(provider, featureName)
     }
-    if (featureName === 'Streaming Text-to-Speech' && provider !== Provider.OpenAI) {
+    if (featureName === 'Streaming Text-to-Speech' && ![Provider.OpenAI, Provider.Google].includes(provider)) {
       throw new UnsupportedFeatureError(provider, featureName)
     }
     if (featureName === 'Embeddings' && ![Provider.Google, Provider.OpenAI, Provider.Groq].includes(provider)) {

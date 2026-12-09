@@ -145,6 +145,17 @@ export interface EmbedParams {
 }
 
 /**
+ * Audio output formats a speech request can ask for. Support varies by provider:
+ * - OpenAI: `mp3`, `opus`, `aac`, `flac`, `wav`, `pcm`
+ * - ElevenLabs: `mp3`, `opus`, `wav`, `pcm`, `mulaw`, `alaw`
+ * - Google: `wav`, `pcm` (headerless 16-bit linear PCM), `mulaw`, `alaw`
+ * - Groq: `wav`
+ *
+ * `mulaw` and `alaw` are G.711 companded telephony audio.
+ */
+export type SpeechAudioFormat = 'mp3' | 'opus' | 'aac' | 'flac' | 'wav' | 'pcm' | 'mulaw' | 'alaw'
+
+/**
  * Parameters for generating speech (Text-to-Speech).
  */
 export interface SpeechParams {
@@ -157,11 +168,18 @@ export interface SpeechParams {
   /** The voice to use (provider-specific options, e.g., 'alloy', 'echo', 'fable', 'onyx', 'nova', 'shimmer' for OpenAI,
    * or 'Fritz-PlayAI', 'Arista-PlayAI', etc. for Groq). */
   voice: string
-  /** The desired audio output format (e.g., 'mp3', 'opus', 'wav'). Defaults to 'mp3' for OpenAI, 'wav' for Groq. */
-  responseFormat?: 'mp3' | 'opus' | 'aac' | 'flac' | 'wav' | 'pcm'
+  /**
+   * The desired audio output format. Defaults to 'mp3' for OpenAI and 'wav' for Groq. Google defaults to
+   * 'wav' for `generateSpeech` and 'pcm' for `streamSpeech`.
+   */
+  responseFormat?: SpeechAudioFormat
   /** Optional: Speed of the generated speech (0.25 to 4.0). Defaults to 1.0. */
   speed?: number
-  /** Optional: Provider-specific TTS options bag (e.g., ElevenLabs voice settings). */
+  /**
+   * Optional: Provider-specific TTS options bag. ElevenLabs reads voice settings (`stability`,
+   * `similarityBoost`, `style` as a number, `useSpeakerBoost`). Google reads `style` (a string delivery
+   * instruction such as "cheerful and friendly") and `sampleRate` (Hz).
+   */
   ttsOptions?: Record<string, unknown>
   /** Provider-specific options overriding global config for this call. */
   providerOptions?: ProviderOptions

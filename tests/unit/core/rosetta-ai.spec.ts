@@ -1682,8 +1682,8 @@ describe('RosettaAI Core (with V2 Mappers & Custom Providers)', () => {
         }
       }
       ;(OpenAI as jest.Mock).mockReturnValue(mockOpenAIClientInstance)
-      // Ensure Google is configured for the unsupported test
-      rosetta = new RosettaAI({ openaiApiKey: 'key', googleApiKey: 'google-key' })
+      // Ensure Anthropic is configured for the unsupported test
+      rosetta = new RosettaAI({ openaiApiKey: 'key', anthropicApiKey: 'anthropic-key' })
     })
 
     it('[Medium] should yield audio chunks for streamSpeech', async () => {
@@ -1726,7 +1726,8 @@ describe('RosettaAI Core (with V2 Mappers & Custom Providers)', () => {
     })
 
     it('[Medium] should yield error chunk if streamSpeech called for unsupported provider', async () => {
-      const params = { provider: Provider.Google, input: 'Hi', voice: 'a' } as any
+      // Google gained streaming TTS, so Anthropic is the built-in provider without it
+      const params = { provider: Provider.Anthropic, input: 'Hi', voice: 'a' } as any
       const stream = rosetta.streamSpeech(params)
       // Use the generic collector
       const chunks = await collectStreamChunks(stream)

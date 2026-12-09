@@ -1,6 +1,12 @@
 import { ProviderKey } from './common.types'
 
 /**
+ * The kind of speech model a listed model is. Only text-to-speech is
+ * classified today.
+ */
+export type RosettaSpeechCapability = 'tts'
+
+/**
  * Optional properties specific to certain models, primarily seen in Anthropic/Groq responses.
  */
 export interface RosettaModelProperties {
@@ -19,6 +25,13 @@ export interface RosettaModelProperties {
    * `'image'` is an explicit "no image input" signal and yields `false`.
    */
   vision?: boolean
+  /**
+   * Set to `'tts'` when the model is a text-to-speech model. Added by RosettaAI
+   * from its curated registry, or from the model name when the registry has no
+   * entry; providers do not report it. `undefined` means the model is not a
+   * known speech model.
+   */
+  speech?: RosettaSpeechCapability
   /** Historical provider capability metadata; consumers must not use it for UI branching. */
   extended_thinking?: boolean
   /** Anthropic specific: A qualitative measure of the model's latency. */

@@ -104,6 +104,28 @@ describe('ElevenLabsMapper', () => {
         )
       })
 
+      it.each([
+        ['mulaw', 'ulaw_8000'],
+        ['alaw', 'alaw_8000']
+      ] as const)('should map the %s telephony format to %s', async (responseFormat, outputFormat) => {
+        mockTtsConvert.mockResolvedValue(createMockNodeReadable(Buffer.from('fake-audio-data')))
+
+        const params: SpeechParams = {
+          provider: 'elevenlabs',
+          model: 'eleven_flash_v2_5',
+          input: 'Hello world',
+          voice: '21m00Tcm4TlvDq8ikWAM',
+          responseFormat
+        }
+
+        await mapper.executeGenerateSpeech({}, 'test-api-key', mockConfig, params)
+
+        expect(mockTtsConvert).toHaveBeenCalledWith(
+          '21m00Tcm4TlvDq8ikWAM',
+          expect.objectContaining({ outputFormat })
+        )
+      })
+
       it('should apply text normalization by default', async () => {
         mockTtsConvert.mockResolvedValue(createMockNodeReadable(Buffer.from('fake-audio-data')))
 

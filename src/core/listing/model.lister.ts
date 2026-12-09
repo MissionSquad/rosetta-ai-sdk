@@ -18,19 +18,19 @@ import {
 } from '../../errors'
 import { anthropicStaticModels } from './static-data/anthropic.models'
 import { fetchAndValidateModelsFromApi } from './fetch.utils'
+import { annotateSpeechModels } from './speech.models'
+
+interface ModelListingConfig {
+  // Pass necessary parts of RosettaAIConfig and clients
+  sourceConfig?: ModelListingSourceConfig
+  apiKey?: string
+  groqClient?: Groq // Pass Groq client if available for built-in Groq
+  customConfig?: CustomProviderConfig // Pass custom config if providerKey is custom
+  isAzureOpenAI?: boolean // Flag indicating if we're using Azure OpenAI
+}
 
 // Internal function to handle listing for a specific provider
-export async function listModelsForProvider(
-  providerKey: ProviderKey,
-  config: {
-    // Pass necessary parts of RosettaAIConfig and clients
-    sourceConfig?: ModelListingSourceConfig
-    apiKey?: string
-    groqClient?: Groq // Pass Groq client if available for built-in Groq
-    customConfig?: CustomProviderConfig // Pass custom config if providerKey is custom
-    isAzureOpenAI?: boolean // Flag indicating if we're using Azure OpenAI
-  }
-): Promise<RosettaModelList> {
+async function fetchModelsForProvider(providerKey: ProviderKey, config: ModelListingConfig): Promise<RosettaModelList> {
   const { sourceConfig, apiKey, groqClient, customConfig, isAzureOpenAI } = config
   let sourceType: ModelListingSourceType
   let finalUrl: string | undefined
@@ -238,4 +238,15 @@ export async function listModelsForProvider(
       error
     )
   }
+}
+
+/**
+ * Lists a provider's models and marks the speech models among them, whichever
+ * source (static list, SDK method or API endpoint) produced the list.
+ */
+export async function listModelsForProvider(
+  providerKey: ProviderKey,
+  config: ModelListingConfig
+): Promise<RosettaModelList> {
+  return annotateSpeechModels(await fetchModelsForProvider(providerKey, config))
 }
