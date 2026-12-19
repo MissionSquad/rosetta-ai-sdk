@@ -19,6 +19,8 @@ import {
   RosettaAIConfig,
   GenerateParams,
   GenerateResult,
+  DecisionParams,
+  DecisionResult,
   EmbedParams,
   EmbedResult,
   SpeechParams,
@@ -625,7 +627,7 @@ export class RosettaAI {
   }
 
   private createInferenceCall(
-    mapper: IProviderMapper, provider: ProviderKey, model: string, operation: 'generate' | 'stream'
+    mapper: IProviderMapper, provider: ProviderKey, model: string, operation: 'generate' | 'stream' | 'decide'
   ): InferenceCall | undefined {
     if (!this.config.inferenceLifecycle) return undefined
     if (!mapper.supportsInferenceLifecycle) {
@@ -962,6 +964,34 @@ export class RosettaAI {
         ? error as Error : this.wrapProviderError(error, providerKey)
       yield { type: 'error', data: { error: wrappedError } }
       return // Exit generator after yielding error
+    }
+  }
+
+  /** Evaluate named questions without starting a generation or tool loop. */
+  public async decide(params: DecisionParams): Promise<DecisionResult> {
+    const { provider, signal } = params
+    const mapper = this.getMapper(provider)
+    const config = this.customProviderConfigs.get(provider)
+    if (!config?.supportedFeatures.includes('decide') || !mapper.executeDecision) {
+      throw new UnsupportedFeatureError(provider, 'decide')
+    }
+    const model = params.model ?? config.defaultModel
+    if (typeof model !== 'string' || !model.trim()) throw new ConfigurationError('Decision model is required.')
+    const call = this.createInferenceCall(mapper, provider, model, 'decide')
+    try {
+      signal?.throwIfAborted()
+      const result = await mapper.executeDecision(
+        { ...params, model },
+        this.customApiKeys.get(provider),
+        { ...config, defaultTimeoutMs: config.defaultTimeoutMs ?? this.config.defaultTimeoutMs },
+        call
+      )
+      await call?.finish('completed')
+      return result
+    } catch (error) {
+      await call?.finish(signal?.aborted ? 'cancelled' : 'failed')
+      if (call?.isCallbackError(error) || error instanceof RosettaAIError || signal?.aborted) throw error
+      throw mapper.wrapProviderError(error, provider)
     }
   }
 

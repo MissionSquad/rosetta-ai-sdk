@@ -5,7 +5,7 @@ on:
 
 jobs:
   publish:
-    runs-on: ubuntu-latest
+    runs-on: self-hosted
     permissions:
       contents: read
 
@@ -21,8 +21,12 @@ jobs:
           node-version: '20'
           registry-url: 'https://registry.npmjs.org/'
           scope: '@missionsquad'
-          cache: 'yarn'
-          cache-dependency-path: yarn.lock
+
+      - name: Provide job-local Yarn shims
+        run: |
+          mkdir -p "$RUNNER_TEMP/corepack-bin"
+          corepack enable --install-directory "$RUNNER_TEMP/corepack-bin" yarn
+          echo "$RUNNER_TEMP/corepack-bin" >> "$GITHUB_PATH"
 
       - name: Install Dependencies
         run: yarn install --frozen-lockfile

@@ -77,7 +77,7 @@ export function mapTokenUsage(providerUsage: any, format?: UsageFormat, serviceT
   return undefined
 }
 
-type UsageFormat = 'openai' | 'openai-responses' | 'anthropic' | 'google' | 'groq'
+type UsageFormat = 'systemone' | 'openai' | 'openai-responses' | 'anthropic' | 'google' | 'groq'
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   if (value && typeof value === 'object' && !Array.isArray(value)) return value as Record<string, unknown>
@@ -134,7 +134,11 @@ function mapExplicitTokenUsage(value: unknown, format: UsageFormat, serviceTier:
   let promptTokens: number | undefined
   let completionTokens: number | undefined
   let totalTokens: number | undefined
-  if (format === 'anthropic') {
+  if (format === 'systemone') {
+    promptTokens = count('input_tokens' in usage ? 'input_tokens' : 'prompt_tokens')
+    completionTokens = count('output_tokens' in usage ? 'output_tokens' : 'completion_tokens')
+    totalTokens = count('total_tokens')
+  } else if (format === 'anthropic') {
     promptTokens = sum(count('input_tokens'), count('cache_creation_input_tokens'), count('cache_read_input_tokens'))
     completionTokens = count('output_tokens')
   } else if (format === 'google') {
@@ -153,7 +157,7 @@ function mapExplicitTokenUsage(value: unknown, format: UsageFormat, serviceTier:
   totalTokens ??= calculated
   const cachedContentTokenCount = format === 'google' ? count('cachedContentTokenCount') : undefined
   // Groq reports the Chat Completions usage shape, including prompt_tokens_details.cached_tokens.
-  const billing = mapBillingUsage(usage, format === 'groq' ? 'openai' : format, serviceTier, promptTokens, completionTokens)
+  const billing = format === 'systemone' ? undefined : mapBillingUsage(usage, format === 'groq' ? 'openai' : format, serviceTier, promptTokens, completionTokens)
   return {
     promptTokens, completionTokens, totalTokens,
     ...(billing ? { billing } : {}),
@@ -164,7 +168,7 @@ function mapExplicitTokenUsage(value: unknown, format: UsageFormat, serviceTier:
 
 function mapBillingUsage(
   usage: Record<string, unknown>,
-  format: Exclude<UsageFormat, 'groq'>,
+  format: Exclude<UsageFormat, 'groq' | 'systemone'>,
   serviceTier: unknown,
   promptTokens: number | undefined,
   completionTokens: number | undefined

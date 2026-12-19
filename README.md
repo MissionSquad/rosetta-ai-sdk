@@ -80,8 +80,8 @@ Ensure you have **Node.js v20 or later** installed.
 
 ### Optional inference accounting
 
-`RosettaAIConfig.inferenceLifecycle` supplies server-owned hooks for each `generate`
-or `stream` call. `admit({ operation, provider, model })` runs after request preparation
+`RosettaAIConfig.inferenceLifecycle` supplies server-owned hooks for each `generate`,
+`stream` or `decide` call. `admit({ operation, provider, model })` runs after request preparation
 and before dispatch. It returns an object with an async `finish(outcome)` method.
 Rejecting admission prevents the provider request; underlying SDK transport retries
 remain part of the same admitted call. Each successful admission is finished once.
@@ -533,6 +533,57 @@ try {
   console.error(error)
 }
 ```
+
+### Decision models
+
+Use `decide()` for named questions about text or JSON. The call returns probabilities
+without a chat session, streaming or a generated text parser.
+
+```ts
+import { RosettaAI, SystemOneMapper } from '@missionsquad/rosetta-ai'
+
+const client = new RosettaAI({
+  customProviders: [{
+    providerKey: 'decisions',
+    mapper: SystemOneMapper,
+    supportedFeatures: ['decide'],
+    baseURL: 'http://127.0.0.1:8000/v1',
+    defaultModel: 'nvidia/NVIDIA-Nemotron-3.5-Decision-8B-NVFP4'
+  }]
+})
+
+const result = await client.decide({
+  provider: 'decisions',
+  state: { ticket: 'The checkout page is down.' },
+  questions: {
+    urgent: { type: 'boolean', instructions: 'Does this require immediate attention?' },
+    team: { type: 'choice', instructions: 'Which team?', criteria: { billing: 'Invoices', engineering: 'Defects' } },
+    impact: { type: 'score', instructions: 'Rate impact.', criteria: ['Low', 'Moderate', 'High'] }
+  }
+})
+const urgent = result.answers.urgent
+if (urgent?.type === 'boolean') console.log(urgent.probability)
+```
+
+- **SystemOne** sends a POST to `<baseURL>/systemone`. Supply the model identifier
+  configured on the server. This also works with `Cloudflare/clef-flash` and
+  `Cloudflare/clef-2` behind a compatible server. Set `apiKey` for bearer auth.
+- **Workers AI** uses the exported `CloudflareDecisionMapper`. Set `baseURL` to
+  `https://api.cloudflare.com/client/v4/accounts/<account-id>`, supply the token
+  as `apiKey`, and use `@cf/cloudflare/clef-flash` or `@cf/cloudflare/clef-2`.
+  Every Workers AI question requires its own nonempty `instructions` string.
+  Top-level instructions alone are insufficient. Self-hosted SystemOne accepts
+  choice and score questions without instructions.
+  Keep credentials on the server. The mapper adds the AI run path.
+- Pass `model` to override the provider default and `signal` to cancel. Provider
+  `defaultTimeoutMs` takes precedence over the client timeout. Redirects are rejected.
+- A boolean maps to SystemOne `noul` and returns the probability of true. Choices
+  return a named option. Scores are expected zero-based indices and can be fractional.
+  Choices and scores retain the option probabilities and any provider confidence.
+  Confidence semantics vary by provider. Set thresholds in the calling application.
+- Only text and JSON are supported. Model discovery, media inputs, routing and
+  automated actions are outside this operation. Callers with exhaustive lifecycle
+  operation switches should handle the new `decide` case.
 
 ### Embeddings
 
