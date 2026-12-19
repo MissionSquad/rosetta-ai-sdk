@@ -18,6 +18,7 @@ import {
 } from '../../errors'
 import { anthropicStaticModels } from './static-data/anthropic.models'
 import { fetchAndValidateModelsFromApi } from './fetch.utils'
+import { geminiDecisionModelId } from './decision.models'
 import { annotateSpeechModels } from './speech.models'
 
 interface ModelListingConfig {
@@ -241,12 +242,19 @@ async function fetchModelsForProvider(providerKey: ProviderKey, config: ModelLis
 }
 
 /**
- * Lists a provider's models and marks the speech models among them, whichever
+ * Lists a provider's models and annotates speech and decision capabilities, whichever
  * source (static list, SDK method or API endpoint) produced the list.
  */
 export async function listModelsForProvider(
   providerKey: ProviderKey,
   config: ModelListingConfig
 ): Promise<RosettaModelList> {
-  return annotateSpeechModels(await fetchModelsForProvider(providerKey, config))
+  const list = annotateSpeechModels(await fetchModelsForProvider(providerKey, config))
+  if (providerKey !== Provider.Google) return list
+  return {
+    ...list,
+    data: list.data.map(model =>
+      geminiDecisionModelId(model.id) ? { ...model, properties: { ...model.properties, decision: true } } : model
+    )
+  }
 }

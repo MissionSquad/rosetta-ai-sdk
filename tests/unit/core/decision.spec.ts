@@ -227,3 +227,153 @@ it('propagates caller cancellation after dispatch and removes its listener', asy
   expect(finish).toHaveBeenCalledWith(expect.objectContaining({ status: 'cancelled', dispatched: true }))
   expect(remove).toHaveBeenCalledWith('abort', expect.any(Function))
 })
+
+describe('Google Gemini Decisions API', () => {
+  const google = 'google'
+  const endpoint = 'https://generativelanguage.googleapis.com/v1beta/decisions'
+  function gemini() {
+    return new RosettaAI({
+      googleApiKey: 'fixture-only',
+      defaultModels: { google: 'gemini-decision-2' },
+      inferenceLifecycle: { admit }
+    })
+  }
+
+  function redirectFixture() {
+    const transport = globalThis.fetch
+    return jest.spyOn(globalThis, 'fetch').mockImplementation((url, init) => {
+      if (url !== endpoint) throw new Error('Unexpected endpoint')
+      return transport(baseURL + '/v1beta/decisions', init)
+    })
+  }
+  afterEach(() => jest.restoreAllMocks())
+
+  it.each(['gemini-decision-1', 'gemini-decision-2'])(
+    'maps %s text, shared instructions, all three answers and usage',
+    async model => {
+      const fetchSpy = redirectFixture()
+      reply = {
+        answers: {
+          urgent: { type: 'noul', noul: 0.99, confidence: 0.99 },
+          team: answers.team,
+          impact: { type: 'score', score: 1.12, confidence: 0.73, probabilities: { 0: 0.03, 1: 0.83, 2: 0.15 } }
+        },
+        usage: { total_input_tokens: 37, total_output_tokens: 0, total_tokens: 37 }
+      }
+      const result = await gemini().decide({
+        ...request,
+        provider: google,
+        model,
+        state: 'Service unavailable',
+        questions: {
+          ...request.questions,
+          impact: { type: 'score', instructions: 'Rate severity.', criteria: ['Low', 'Medium', 'High'] }
+        }
+      })
+      expect(fetchSpy).toHaveBeenCalledWith(
+        endpoint,
+        expect.objectContaining({
+          method: 'POST',
+          redirect: 'error',
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': 'fixture-only' }
+        })
+      )
+      expect(received).toHaveBeenCalledWith('/v1beta/decisions', undefined, {
+        input: 'Service unavailable',
+        model,
+        questions: {
+          urgent: { type: 'noul', instructions: 'Triage\n\nIs it urgent?' },
+          team: { ...request.questions.team, instructions: 'Triage\n\nWhich team?' },
+          impact: { type: 'score', instructions: 'Triage\n\nRate severity.', criteria: ['Low', 'Medium', 'High'] }
+        }
+      })
+      expect(result.answers.urgent).toEqual({ type: 'boolean', probability: 0.99, confidence: 0.99 })
+      expect(result.answers.impact).toMatchObject({
+        score: 1.12,
+        confidence: 0.73,
+        legend: { 0: 'Low', 1: 'Medium', 2: 'High' }
+      })
+      expect(result.answers.team).toEqual(answers.team)
+      expect(admit).toHaveBeenCalledWith({ operation: 'decide', provider: google, model })
+      expect(finish).toHaveBeenCalledWith(
+        expect.objectContaining({
+          usageComplete: true,
+          usage: { promptTokens: 37, completionTokens: 0, totalTokens: 37 }
+        })
+      )
+    }
+  )
+
+  it.each([0, 1])('accepts probability %s on Decision 2 and keeps JSON as text', async value => {
+    redirectFixture()
+    const state = [{ type: 'video', uri: 'https://example.invalid/video' }]
+    reply = { answers: { ...answers, urgent: { type: 'noul', noul: value } } }
+    const result = await gemini().decide({ ...request, provider: google, state, instructions: undefined })
+    expect(received).toHaveBeenCalledWith(
+      '/v1beta/decisions',
+      undefined,
+      expect.objectContaining({
+        input: JSON.stringify(state),
+        model: 'gemini-decision-2'
+      })
+    )
+    expect(result.answers.urgent).toEqual({ type: 'boolean', probability: value })
+    expect(result.usage).toBeUndefined()
+    expect(finish).toHaveBeenCalledWith(expect.objectContaining({ usageComplete: false }))
+  })
+
+  it('rejects incompatible models, missing instructions, and out-of-range schemas before admission', async () => {
+    const spy = redirectFixture()
+    const sdk = gemini()
+    const params = { ...request, provider: google }
+    await expect(sdk.decide({ ...params, model: 'gemini-2.5-flash' })).rejects.toThrow(ConfigurationError)
+    for (const questions of [
+      { ['x'.repeat(65)]: request.questions.urgent! },
+      { key: { type: 'score', criteria: ['low', 'high'] } },
+      { key: { type: 'choice', instructions: 'Which?', criteria: { 'bad ': 'Bad', good: 'Good' } } },
+      { key: { type: 'score', instructions: 'Rate', criteria: Array(256).fill('level') } },
+      Object.fromEntries(Array.from({ length: 1001 }, (_, i) => [String(i), request.questions.urgent]))
+    ]) {
+      await expect(sdk.decide({ ...params, questions: questions as DecisionParams['questions'] })).rejects.toThrow(
+        ConfigurationError
+      )
+    }
+    expect(spy).not.toHaveBeenCalled()
+    expect(admit).not.toHaveBeenCalled()
+  })
+
+  it('does not send Vertex workloads to the Developer API', async () => {
+    const spy = redirectFixture()
+    const sdk = new RosettaAI({
+      googleApiKey: 'fixture-only',
+      providerOptions: {
+        google: {
+          googleVertexAI: true,
+          googleVertexAIProject: 'fixture',
+          googleVertexAILocation: 'us-central1'
+        }
+      }
+    })
+    await expect(sdk.decide({ ...request, provider: google, model: 'gemini-decision-2' })).rejects.toThrow(
+      UnsupportedFeatureError
+    )
+    expect(spy).not.toHaveBeenCalled()
+  })
+
+  it('normalizes model-list names, rejects invalid answers and preserves contradictory usage as incomplete', async () => {
+    redirectFixture()
+    reply = {
+      answers: { ...answers, team: { ...answers.team, probabilities: { dev: 0.3, sales: 0.2 } } },
+      usage: { total_input_tokens: 11, total_output_tokens: 0, total_tokens: 10 }
+    }
+    await expect(gemini().decide({ ...request, provider: google, model: 'models/gemini-decision-2' })).rejects.toThrow(
+      MappingError
+    )
+    expect(received).toHaveBeenCalledWith(
+      '/v1beta/decisions',
+      undefined,
+      expect.objectContaining({ model: 'gemini-decision-2' })
+    )
+    expect(finish).toHaveBeenCalledWith(expect.objectContaining({ status: 'failed', usageComplete: false }))
+  })
+})
