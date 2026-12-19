@@ -21,7 +21,7 @@ function text(value: unknown): value is string {
   return typeof value === 'string' && !!value.trim()
 }
 
-function serializeQuestions(questions: Request['questions']) {
+function serializeQuestions(questions: Request['questions'], requireInstructions: boolean) {
   if (!record(questions) || !Object.keys(questions).length)
     throw new ConfigurationError('Decision questions are required.')
   return Object.fromEntries(
@@ -30,6 +30,9 @@ function serializeQuestions(questions: Request['questions']) {
         throw new ConfigurationError('Invalid question ID or instructions.')
       }
       const { type, instructions } = question
+      if (requireInstructions && !text(instructions)) {
+        throw new ConfigurationError('Workers AI requires instructions for every decision question.')
+      }
       if (type === 'boolean' && text(instructions)) return [id, { type: 'noul', instructions }]
       if (
         type === 'choice' &&
@@ -104,6 +107,7 @@ abstract class DecisionMapper implements IProviderMapper {
     this.provider = config.providerKey
   }
 
+  protected abstract readonly requireInstructions: boolean
   protected abstract endpoint(base: string, model: string, apiKey?: string): { url: string; model: string }
   protected abstract unwrap(body: unknown): unknown
 
@@ -129,7 +133,7 @@ abstract class DecisionMapper implements IProviderMapper {
       model: endpoint.model,
       state,
       ...(instructions && { instructions }),
-      questions: serializeQuestions(questions)
+      questions: serializeQuestions(questions, this.requireInstructions)
     }
     let body: string
     try {
@@ -149,21 +153,34 @@ abstract class DecisionMapper implements IProviderMapper {
     await observer?.beforeDispatch()
     signal?.throwIfAborted()
     const timeout = AbortSignal.timeout(config.defaultTimeoutMs ?? 60000)
-    observer?.markDispatched()
-    const response = await fetch(endpoint.url, {
-      method: 'POST',
-      redirect: 'error',
-      body,
-      signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
-      headers: { 'Content-Type': 'application/json', ...(apiKey ? { Authorization: 'Bearer ' + apiKey } : {}) }
-    })
-    const providerRequestId = response.headers.get('x-request-id') ?? response.headers.get('cf-ray') ?? undefined
-    observer?.observeRequestId(providerRequestId)
-    if (!response.ok) {
-      await response.body?.cancel()
-      throw new ProviderAPIError('Decision request failed.', this.provider, response.status)
+    // Node 20.0–20.2 lack AbortSignal.any. Keep cancellation active through body consumption.
+    const controller = new AbortController()
+    const cancel = () => controller.abort(signal?.reason)
+    const expire = () => controller.abort(timeout.reason)
+    signal?.addEventListener('abort', cancel, { once: true })
+    timeout.addEventListener('abort', expire, { once: true })
+    let data: unknown
+    let providerRequestId: string | undefined
+    try {
+      observer?.markDispatched()
+      const response = await fetch(endpoint.url, {
+        method: 'POST',
+        redirect: 'error',
+        body,
+        signal: controller.signal,
+        headers: { 'Content-Type': 'application/json', ...(apiKey ? { Authorization: 'Bearer ' + apiKey } : {}) }
+      })
+      providerRequestId = response.headers.get('x-request-id') ?? response.headers.get('cf-ray') ?? undefined
+      observer?.observeRequestId(providerRequestId)
+      if (!response.ok) {
+        await response.body?.cancel()
+        throw new ProviderAPIError('Decision request failed.', this.provider, response.status)
+      }
+      data = this.unwrap(await response.json())
+    } finally {
+      signal?.removeEventListener('abort', cancel)
+      timeout.removeEventListener('abort', expire)
     }
-    const data = this.unwrap(await response.json())
     observer?.transportComplete()
     if (!record(data)) throw new MappingError('Invalid decision response.', this.provider)
     const usage = mapTokenUsage(data.usage, 'systemone')
@@ -193,6 +210,8 @@ abstract class DecisionMapper implements IProviderMapper {
 }
 
 export class SystemOneMapper extends DecisionMapper {
+  protected readonly requireInstructions = false
+
   protected endpoint(base: string, model: string) {
     return { url: base + '/systemone', model }
   }
@@ -204,6 +223,8 @@ export class SystemOneMapper extends DecisionMapper {
 
 /** Workers AI uses an account-scoped URL and wraps successful answers in result. */
 export class CloudflareDecisionMapper extends DecisionMapper {
+  protected readonly requireInstructions = true
+
   protected endpoint(base: string, model: string, apiKey?: string) {
     if (!apiKey) throw new ConfigurationError('A Workers AI token is required.')
     if (!/^@cf\/cloudflare\/[a-z0-9_-]+$/.test(model)) throw new ConfigurationError('Expected a Workers AI model ID.')

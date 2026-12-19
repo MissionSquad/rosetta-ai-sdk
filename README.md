@@ -557,8 +557,8 @@ const result = await client.decide({
   state: { ticket: 'The checkout page is down.' },
   questions: {
     urgent: { type: 'boolean', instructions: 'Does this require immediate attention?' },
-    team: { type: 'choice', criteria: { billing: 'Invoices', engineering: 'Defects' } },
-    impact: { type: 'score', criteria: ['Low', 'Moderate', 'High'] }
+    team: { type: 'choice', instructions: 'Which team?', criteria: { billing: 'Invoices', engineering: 'Defects' } },
+    impact: { type: 'score', instructions: 'Rate impact.', criteria: ['Low', 'Moderate', 'High'] }
   }
 })
 const urgent = result.answers.urgent
@@ -571,6 +571,9 @@ if (urgent?.type === 'boolean') console.log(urgent.probability)
 - **Workers AI** uses the exported `CloudflareDecisionMapper`. Set `baseURL` to
   `https://api.cloudflare.com/client/v4/accounts/<account-id>`, supply the token
   as `apiKey`, and use `@cf/cloudflare/clef-flash` or `@cf/cloudflare/clef-2`.
+  Every Workers AI question requires its own nonempty `instructions` string.
+  Top-level instructions alone are insufficient. Self-hosted SystemOne accepts
+  choice and score questions without instructions.
   Keep credentials on the server. The mapper adds the AI run path.
 - Pass `model` to override the provider default and `signal` to cancel. Provider
   `defaultTimeoutMs` takes precedence over the client timeout. Redirects are rejected.

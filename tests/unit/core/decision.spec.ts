@@ -18,8 +18,8 @@ const request: DecisionParams = {
   instructions: 'Triage',
   questions: {
     urgent: { type: 'boolean', instructions: 'Is it urgent?' },
-    team: { type: 'choice', criteria: { dev: 'Bugs', sales: 'Sales' } },
-    impact: { type: 'score', criteria: ['Low', 'High'] }
+    team: { type: 'choice', instructions: 'Which team?', criteria: { dev: 'Bugs', sales: 'Sales' } },
+    impact: { type: 'score', instructions: 'Rate impact.', criteria: ['Low', 'High'] }
   }
 }
 const answers = {
@@ -200,4 +200,30 @@ it('rejects Workers AI errors even on HTTP success', async () => {
   reply = { success: false, result: success }
   const sdk = client({ mapper: CloudflareDecisionMapper, defaultModel: '@cf/cloudflare/clef-2' })
   await expect(sdk.decide(request)).rejects.toThrow(ProviderAPIError)
+})
+
+it.each(['team', 'impact'])('requires Workers AI instructions for %s before admission', async id => {
+  const questions = structuredClone(request.questions)
+  delete questions[id]!.instructions
+  const sdk = client({ mapper: CloudflareDecisionMapper, defaultModel: '@cf/cloudflare/clef-2' })
+  await expect(sdk.decide({ ...request, questions })).rejects.toThrow(ConfigurationError)
+  expect(admit).not.toHaveBeenCalled()
+  expect(received).not.toHaveBeenCalled()
+  await expect(client().decide({ ...request, questions })).resolves.toHaveProperty('answers')
+})
+
+it('releases the caller signal after a successful decision', async () => {
+  const { signal } = new AbortController()
+  const remove = jest.spyOn(signal, 'removeEventListener')
+  await expect(client().decide({ ...request, signal })).resolves.toHaveProperty('answers')
+  expect(remove).toHaveBeenCalledWith('abort', expect.any(Function))
+})
+
+it('propagates caller cancellation after dispatch and removes its listener', async () => {
+  const controller = new AbortController()
+  const remove = jest.spyOn(controller.signal, 'removeEventListener')
+  received.mockImplementationOnce(() => controller.abort())
+  await expect(client().decide({ ...request, signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' })
+  expect(finish).toHaveBeenCalledWith(expect.objectContaining({ status: 'cancelled', dispatched: true }))
+  expect(remove).toHaveBeenCalledWith('abort', expect.any(Function))
 })
