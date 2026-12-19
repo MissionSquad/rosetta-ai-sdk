@@ -111,6 +111,29 @@ it.each(['clef-flash', 'clef-2'])('uses the Workers AI route and short selector 
   expect(finish).toHaveBeenCalledWith(expect.objectContaining({ usageComplete: false }))
 })
 
+it('accepts independent four-decimal rounding across 512 options but rejects excess drift', async () => {
+  const keys = Array.from({ length: 512 }, (_, i) => String(i))
+  const criteria = Object.fromEntries(keys.map(key => [key, 'Option ' + key]))
+  const questions = { team: { type: 'choice' as const, criteria } }
+  // A uniform 1/512 rounds to 0.002 per option, summing to 1.024.
+  const probabilities = Object.fromEntries(keys.map(key => [key, 0.002]))
+  reply = { answers: { team: { choice: '0', probabilities } } }
+  const sdk = client()
+  await expect(sdk.decide({ ...request, questions })).resolves.toMatchObject({ answers: { team: { choice: '0' } } })
+  probabilities['0'] = 0.004
+  await expect(sdk.decide({ ...request, questions })).rejects.toThrow(MappingError)
+})
+
+it('reports uncloneable questions as configuration errors before admission', async () => {
+  const sdk = client()
+  for (const value of [Symbol('bad'), () => 'bad']) {
+    const questions = { urgent: { type: 'boolean' as const, instructions: (value as unknown) as string } }
+    await expect(sdk.decide({ ...request, questions })).rejects.toThrow(ConfigurationError)
+  }
+  expect(admit).not.toHaveBeenCalled()
+  expect(received).not.toHaveBeenCalled()
+})
+
 it('rejects invalid questions and unsupported features before admission', async () => {
   await expect(client().decide({ ...request, questions: {} })).rejects.toThrow(ConfigurationError)
   await expect(

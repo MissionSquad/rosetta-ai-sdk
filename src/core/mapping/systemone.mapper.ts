@@ -79,7 +79,8 @@ function answerFor(question: DecisionQuestion, answer: unknown): DecisionAnswer 
   const distribution = probabilities as Record<string, number>
   // Clef rounds each option to four decimal places independently.
   const total = Object.values(distribution).reduce((sum, value) => sum + value, 0)
-  if (Math.abs(total - 1) > Math.min(0.02, keys.length * 0.000051)) throw invalid
+  const roundingTolerance = keys.length * (0.00005 + Number.EPSILON)
+  if (Math.abs(total - 1) > roundingTolerance) throw invalid
   if (question.type === 'choice') {
     if (!text(answer.choice) || !keys.includes(answer.choice)) throw invalid
     return { type: 'choice', choice: answer.choice, confidence, probabilities: distribution }
@@ -118,7 +119,12 @@ abstract class DecisionMapper implements IProviderMapper {
     if (state === undefined || (instructions !== undefined && !text(instructions))) {
       throw new ConfigurationError('Invalid decision state or instructions.')
     }
-    const questions = structuredClone(params.questions)
+    let questions: Request['questions']
+    try {
+      questions = structuredClone(params.questions)
+    } catch {
+      throw new ConfigurationError('Decision questions must contain only JSON-compatible values.')
+    }
     const payload = {
       model: endpoint.model,
       state,
