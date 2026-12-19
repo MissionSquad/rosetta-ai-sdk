@@ -304,6 +304,25 @@ describe('Google Gemini Decisions API', () => {
     }
   )
 
+  it('allows empty descriptions for self-explanatory choices only on Google', async () => {
+    redirectFixture()
+    const criteria = { dev: '', sales: '' }
+    const questions: DecisionParams['questions'] = {
+      team: { type: 'choice', instructions: 'Which team?', criteria }
+    }
+    reply = { answers: { team: answers.team } }
+    await expect(gemini().decide({ provider: google, state: 'Help', questions })).resolves.toMatchObject(reply)
+    expect(received).toHaveBeenCalledWith('/v1beta/decisions', undefined, expect.objectContaining({ questions }))
+    await expect(client().decide({ ...request, questions })).rejects.toThrow(ConfigurationError)
+    await expect(
+      client({ mapper: CloudflareDecisionMapper, defaultModel: '@cf/cloudflare/clef-2' }).decide({
+        ...request,
+        questions
+      })
+    ).rejects.toThrow(ConfigurationError)
+    expect(admit).toHaveBeenCalledTimes(1)
+  })
+
   it.each([0, 1])('accepts probability %s on Decision 2 and keeps JSON as text', async value => {
     redirectFixture()
     const state = [{ type: 'video', uri: 'https://example.invalid/video' }]

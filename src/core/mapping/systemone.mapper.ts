@@ -62,7 +62,9 @@ function serializeQuestions(questions: Request['questions'], protocol: Protocol,
         type === 'choice' &&
         record(question.criteria) &&
         Object.keys(question.criteria).length >= 2 &&
-        Object.entries(question.criteria).every(([key, value]) => text(key) && text(value))
+        Object.entries(question.criteria).every(
+          ([key, value]) => text(key) && (text(value) || (protocol === 'gemini' && value === ''))
+        )
       ) {
         return [id, { type, ...(instructions && { instructions }), criteria: question.criteria }]
       }

@@ -570,7 +570,8 @@ if (urgent?.type === 'boolean') console.log(urgent.probability)
   `googleApiKey` and pass `model: 'gemini-decision-2'` or `'gemini-decision-1'`.
   Catalog entries may have a `models/` prefix. Rosetta marks matching Google
   entries with `properties.decision` when returned by the provider. You can also
-  supply the model ID directly. Each question requires instructions. Shared
+  supply the model ID directly. Each question requires instructions. A choice
+  can use an empty description if its ID is self-explanatory. Shared
   instructions are prepended to each question. Structured state is serialized
   to text, including arrays and objects containing URLs. This path supports
   text and JSON on the v1beta Developer API. Vertex AI and media inputs are
