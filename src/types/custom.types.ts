@@ -41,6 +41,7 @@ export interface CustomProviderConfig {
     | 'generate'
     | 'stream'
     | 'embed'
+    | 'decide'
     | 'tts' // Text-to-Speech
     | 'stt' // Speech-to-Text (Transcription)
     | 'translate' // Speech Translation

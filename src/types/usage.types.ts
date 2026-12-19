@@ -1,9 +1,9 @@
 import type { ProviderKey } from './common.types'
 import type { TokenUsage } from './result.types'
 
-/** A single logical generation; SDK transport retries remain within this call. */
+/** A single logical inference; SDK transport retries remain within this call. */
 export interface InferenceCallInfo {
-  operation: 'generate' | 'stream'
+  operation: 'generate' | 'stream' | 'decide'
   provider: ProviderKey
   model: string
 }

@@ -1,4 +1,6 @@
 import {
+  DecisionParams,
+  DecisionResult,
   GenerateParams,
   ProviderUsageObserver,
   GenerateResult,
@@ -27,6 +29,13 @@ import { CustomProviderConfig } from '../../types/custom.types'
 export interface IProviderMapper {
   /** The provider key (enum value or custom string) this mapper handles. */
   readonly provider: ProviderKey
+
+  executeDecision?(
+    params: DecisionParams & { model: string },
+    apiKey: string | undefined,
+    config: CustomProviderConfig,
+    observer?: ProviderUsageObserver
+  ): Promise<DecisionResult>
   /** Opt in only when raw usage is observed before validation and transport is gated. */
   readonly supportsInferenceLifecycle?: boolean
 
