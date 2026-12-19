@@ -323,6 +323,25 @@ describe('Google Gemini Decisions API', () => {
     expect(admit).toHaveBeenCalledTimes(1)
   })
 
+  it('allows rounded boundary values only in the direction of missing probability mass', async () => {
+    redirectFixture()
+    const sdk = gemini()
+    const run = (values: number[]) => {
+      const probabilities = Object.fromEntries(values.entries())
+      const criteria = Object.fromEntries(values.map((_, i) => [i, 'Option ' + i]))
+      reply = { answers: { team: { type: 'choice', choice: '0', probabilities } } }
+      return sdk.decide({
+        provider: google,
+        state: 'Help',
+        questions: { team: { type: 'choice', instructions: 'Which team?', criteria } }
+      })
+    }
+    await expect(run([0.99, 0, 0])).resolves.toHaveProperty('answers.team.choice', '0')
+    await expect(run([1, 0, 0])).resolves.toHaveProperty('answers.team.choice', '0')
+    await expect(run([1, 0.02, 0, 0, 0])).rejects.toThrow(MappingError)
+    await expect(run(Array(255).fill(0))).rejects.toThrow(MappingError)
+  })
+
   it.each([0, 1])('accepts probability %s on Decision 2 and keeps JSON as text', async value => {
     redirectFixture()
     const state = [{ type: 'video', uri: 'https://example.invalid/video' }]

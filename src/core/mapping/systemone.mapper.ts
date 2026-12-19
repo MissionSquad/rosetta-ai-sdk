@@ -108,14 +108,16 @@ function answerFor(question: DecisionQuestion, answer: unknown, protocol: Protoc
   const distribution = probabilities as Record<string, number>
   // Google documents rounded score distributions such as [0.03, 0.83, 0.15]. Clef uses four decimals.
   const total = Object.values(distribution).reduce((sum, value) => sum + value, 0)
+  if (protocol === 'gemini' && total === 0) throw invalid
   const roundingTolerance =
     protocol === 'gemini'
       ? keys.reduce((sum, key) => {
           const p = distribution[key]!
-          // Account for displayed precision without allowing 255 exact zeros to pass as a distribution.
+          // A rounded zero can hide positive mass, and a rounded one can hide a deficit.
           const [mantissa, exponent = '0'] = String(p).split('e')
           const places = Math.max(2, (mantissa!.split('.')[1] || '').length - Number(exponent))
-          return sum + (p === 0 || p === 1 ? 0 : 0.5 * Math.pow(10, -places)) + Number.EPSILON
+          const room = total < 1 ? 1 - p : p
+          return sum + Math.min(room, 0.5 * Math.pow(10, -places)) + Number.EPSILON
         }, 0)
       : keys.length * (0.00005 + Number.EPSILON)
   if (Math.abs(total - 1) > roundingTolerance) throw invalid
