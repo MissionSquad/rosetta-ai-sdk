@@ -565,6 +565,29 @@ const urgent = result.answers.urgent
 if (urgent?.type === 'boolean') console.log(urgent.probability)
 ```
 
+- **Google Gemini** uses the built-in `google` provider and the
+  [Gemini Decisions API](https://aistudio.google.com/docs/decisions-api). Configure
+  `googleApiKey` and pass `model: 'gemini-decision-2'` or `'gemini-decision-1'`.
+  Catalog entries may have a `models/` prefix. Rosetta marks matching Google
+  entries with `properties.decision` when returned by the provider. You can also
+  supply the model ID directly. Each question requires instructions. A choice
+  can use an empty description if its ID is self-explanatory. Shared
+  instructions are prepended to each question. Structured state is serialized
+  to text, including arrays and objects containing URLs. This path supports
+  text and JSON on the v1beta Developer API. Vertex AI and media inputs are
+  outside this integration. Re-evaluate thresholds when changing versions,
+  especially for score confidence.
+
+  ```ts
+  const gemini = new RosettaAI({ googleApiKey: process.env.GOOGLE_API_KEY })
+  const decision = await gemini.decide({
+    provider: 'google',
+    model: 'gemini-decision-2',
+    state: { ticket: 'Checkout has stopped responding.' },
+    questions: { urgent: { type: 'boolean', instructions: 'Does this need immediate attention?' } }
+  })
+  ```
+
 - **SystemOne** sends a POST to `<baseURL>/systemone`. Supply the model identifier
   configured on the server. This also works with `Cloudflare/clef-flash` and
   `Cloudflare/clef-2` behind a compatible server. Set `apiKey` for bearer auth.

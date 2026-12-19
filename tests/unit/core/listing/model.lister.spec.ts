@@ -225,6 +225,16 @@ describe('listModelsForProvider', () => {
       expect(mockGroqClientInstance.models.list).not.toHaveBeenCalled()
     })
 
+    it('marks only listed Gemini Decision models without replacing other metadata', async () => {
+      const data = ['models/gemini-decision-1', 'gemini-decision-2', 'gemini-3-flash'].map(id => ({
+        ...mockModelList.data[0]!, provider: Provider.Google, id, properties: { description: 'Fixture' }
+      }))
+      mockFetchAndValidateModelsFromApi.mockResolvedValueOnce({ ...mockModelList, data })
+      const result = await listModelsForProvider(Provider.Google, { apiKey: testApiKey })
+      expect(result.data.map(model => model.properties?.decision)).toEqual([true, true, undefined])
+      expect(result.data[0]?.properties?.description).toBe('Fixture')
+    })
+
     it('[Easy] should use apiEndpoint for Google by default', async () => {
       await listModelsForProvider(Provider.Google, { apiKey: testApiKey })
       expect(mockFetchAndValidateModelsFromApi).toHaveBeenCalledWith(

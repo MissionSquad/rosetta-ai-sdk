@@ -32,6 +32,8 @@ export interface RosettaModelProperties {
    * known speech model.
    */
   speech?: RosettaSpeechCapability
+  /** This model uses decide() instead of chat generation. */
+  decision?: boolean
   /** Historical provider capability metadata; consumers must not use it for UI branching. */
   extended_thinking?: boolean
   /** Anthropic specific: A qualitative measure of the model's latency. */

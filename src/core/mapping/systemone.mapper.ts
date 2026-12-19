@@ -8,6 +8,7 @@ import {
   ProviderUsageObserver
 } from '../../types'
 import { IProviderMapper } from './base.mapper'
+import { geminiDecisionModelId } from '../listing/decision.models'
 import { mapReportedModel, mapTokenUsage } from './common.utils'
 
 type Request = DecisionParams & { model: string }
@@ -21,24 +22,49 @@ function text(value: unknown): value is string {
   return typeof value === 'string' && !!value.trim()
 }
 
-function serializeQuestions(questions: Request['questions'], requireInstructions: boolean) {
+type Protocol = 'systemone' | 'workers' | 'gemini'
+
+function serializeQuestions(questions: Request['questions'], protocol: Protocol, shared?: string) {
   if (!record(questions) || !Object.keys(questions).length)
     throw new ConfigurationError('Decision questions are required.')
+  if (protocol === 'gemini' && Object.keys(questions).length > 1000) {
+    throw new ConfigurationError('Gemini accepts up to 1000 decision questions.')
+  }
   return Object.fromEntries(
     Object.entries(questions).map(([id, question]) => {
       if (!text(id) || !record(question) || (question.instructions !== undefined && !text(question.instructions))) {
         throw new ConfigurationError('Invalid question ID or instructions.')
       }
-      const { type, instructions } = question
-      if (requireInstructions && !text(instructions)) {
-        throw new ConfigurationError('Workers AI requires instructions for every decision question.')
+      const { type } = question
+      if (protocol !== 'systemone' && !text(question.instructions)) {
+        throw new ConfigurationError('This provider requires instructions for every decision question.')
       }
+      if (protocol === 'gemini') {
+        if (!/^[a-zA-Z0-9_-]{1,64}$/.test(id)) throw new ConfigurationError('Invalid Gemini question ID.')
+        if (type === 'score' && Array.isArray(question.criteria) && question.criteria.length > 255) {
+          throw new ConfigurationError('Gemini accepts up to 255 score levels.')
+        }
+        if (type === 'choice' && record(question.criteria)) {
+          const keys = Object.keys(question.criteria)
+          if (
+            keys.length > 255 ||
+            keys.some(k => k.trim() !== k || Array.from(k).length > 128 || /[\p{Cc}\s]/u.test(k.replace(/ /g, '')))
+          ) {
+            throw new ConfigurationError('Invalid Gemini choice keys or too many choices.')
+          }
+        }
+      }
+      // Gemini has only per-question instructions. Keep shared instructions out of untrusted input.
+      const instructions =
+        protocol === 'gemini' && shared ? shared + '\n\n' + question.instructions : question.instructions
       if (type === 'boolean' && text(instructions)) return [id, { type: 'noul', instructions }]
       if (
         type === 'choice' &&
         record(question.criteria) &&
         Object.keys(question.criteria).length >= 2 &&
-        Object.entries(question.criteria).every(([key, value]) => text(key) && text(value))
+        Object.entries(question.criteria).every(
+          ([key, value]) => text(key) && (text(value) || (protocol === 'gemini' && value === ''))
+        )
       ) {
         return [id, { type, ...(instructions && { instructions }), criteria: question.criteria }]
       }
@@ -61,17 +87,17 @@ function probability(value: unknown): value is number {
   return typeof value === 'number' && value >= 0 && value <= 1
 }
 
-function answerFor(question: DecisionQuestion, answer: unknown): DecisionAnswer {
-  const invalid = new MappingError('Invalid SystemOne decision answer.')
+function answerFor(question: DecisionQuestion, answer: unknown, protocol: Protocol): DecisionAnswer {
+  const invalid = new MappingError('Invalid decision answer.')
   if (!record(answer)) throw invalid
   const expected = question.type === 'boolean' ? 'noul' : question.type
   if (answer.type !== undefined && answer.type !== expected) throw invalid
-  if (question.type === 'boolean') {
-    if (!probability(answer.noul)) throw invalid
-    return { type: 'boolean', probability: answer.noul }
-  }
   const { confidence, probabilities } = answer
   if (confidence !== undefined && !probability(confidence)) throw invalid
+  if (question.type === 'boolean') {
+    if (!probability(answer.noul)) throw invalid
+    return { type: 'boolean', probability: answer.noul, ...(confidence !== undefined && { confidence }) }
+  }
   const keys = Object.keys(question.criteria)
   if (
     !record(probabilities) ||
@@ -80,9 +106,20 @@ function answerFor(question: DecisionQuestion, answer: unknown): DecisionAnswer 
   )
     throw invalid
   const distribution = probabilities as Record<string, number>
-  // Clef rounds each option to four decimal places independently.
+  // Google documents rounded score distributions such as [0.03, 0.83, 0.15]. Clef uses four decimals.
   const total = Object.values(distribution).reduce((sum, value) => sum + value, 0)
-  const roundingTolerance = keys.length * (0.00005 + Number.EPSILON)
+  if (protocol === 'gemini' && total === 0) throw invalid
+  const roundingTolerance =
+    protocol === 'gemini'
+      ? keys.reduce((sum, key) => {
+          const p = distribution[key]!
+          // A rounded zero can hide positive mass, and a rounded one can hide a deficit.
+          const [mantissa, exponent = '0'] = String(p).split('e')
+          const places = Math.max(2, (mantissa!.split('.')[1] || '').length - Number(exponent))
+          const room = total < 1 ? 1 - p : p
+          return sum + Math.min(room, 0.5 * Math.pow(10, -places)) + Number.EPSILON
+        }, 0)
+      : keys.length * (0.00005 + Number.EPSILON)
   if (Math.abs(total - 1) > roundingTolerance) throw invalid
   if (question.type === 'choice') {
     if (!text(answer.choice) || !keys.includes(answer.choice)) throw invalid
@@ -107,7 +144,7 @@ abstract class DecisionMapper implements IProviderMapper {
     this.provider = config.providerKey
   }
 
-  protected abstract readonly requireInstructions: boolean
+  protected abstract readonly protocol: Protocol
   protected abstract endpoint(base: string, model: string, apiKey?: string): { url: string; model: string }
   protected abstract unwrap(body: unknown): unknown
 
@@ -129,24 +166,31 @@ abstract class DecisionMapper implements IProviderMapper {
     } catch {
       throw new ConfigurationError('Decision questions must contain only JSON-compatible values.')
     }
-    const payload = {
-      model: endpoint.model,
-      state,
-      ...(instructions && { instructions }),
-      questions: serializeQuestions(questions, this.requireInstructions)
+    const wireQuestions = serializeQuestions(questions, this.protocol, instructions)
+    const gemini = this.protocol === 'gemini'
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+    if (apiKey) {
+      if (gemini) headers['x-goog-api-key'] = apiKey
+      else headers.Authorization = 'Bearer ' + apiKey
     }
     let body: string
     try {
-      body = JSON.stringify(payload, (_, value) => {
-        if (
-          value === undefined ||
-          typeof value === 'function' ||
-          typeof value === 'symbol' ||
-          (typeof value === 'number' && !Number.isFinite(value))
-        )
-          throw new Error()
-        return value
-      })
+      const serialize = (input: unknown) =>
+        JSON.stringify(input, (_, value) => {
+          if (
+            value === undefined ||
+            typeof value === 'function' ||
+            typeof value === 'symbol' ||
+            (typeof value === 'number' && !Number.isFinite(value))
+          )
+            throw new Error()
+          return value
+        })
+      // Never treat JSON state as Google media parts or fetch arbitrary URIs from it.
+      const content = gemini
+        ? { input: typeof state === 'string' ? state : serialize(state) }
+        : { state, ...(instructions && { instructions }) }
+      body = serialize({ model: endpoint.model, ...content, questions: wireQuestions })
     } catch {
       throw new ConfigurationError('Decision state must be JSON serializable.')
     }
@@ -168,7 +212,7 @@ abstract class DecisionMapper implements IProviderMapper {
         redirect: 'error',
         body,
         signal: controller.signal,
-        headers: { 'Content-Type': 'application/json', ...(apiKey ? { Authorization: 'Bearer ' + apiKey } : {}) }
+        headers
       })
       providerRequestId = response.headers.get('x-request-id') ?? response.headers.get('cf-ray') ?? undefined
       observer?.observeRequestId(providerRequestId)
@@ -197,7 +241,7 @@ abstract class DecisionMapper implements IProviderMapper {
       answers: Object.fromEntries(
         Object.entries(questions).map(([id, question]) => [
           id,
-          answerFor(question, Object.hasOwn(answers, id) ? answers[id] : undefined)
+          answerFor(question, Object.hasOwn(answers, id) ? answers[id] : undefined, this.protocol)
         ])
       )
     }
@@ -210,7 +254,7 @@ abstract class DecisionMapper implements IProviderMapper {
 }
 
 export class SystemOneMapper extends DecisionMapper {
-  protected readonly requireInstructions = false
+  protected readonly protocol = 'systemone' as const
 
   protected endpoint(base: string, model: string) {
     return { url: base + '/systemone', model }
@@ -223,7 +267,7 @@ export class SystemOneMapper extends DecisionMapper {
 
 /** Workers AI uses an account-scoped URL and wraps successful answers in result. */
 export class CloudflareDecisionMapper extends DecisionMapper {
-  protected readonly requireInstructions = true
+  protected readonly protocol = 'workers' as const
 
   protected endpoint(base: string, model: string, apiKey?: string) {
     if (!apiKey) throw new ConfigurationError('A Workers AI token is required.')
@@ -234,5 +278,25 @@ export class CloudflareDecisionMapper extends DecisionMapper {
   protected unwrap(body: unknown): unknown {
     if (!record(body) || body.success !== true) throw new ProviderAPIError('Workers AI decision failed.', this.provider)
     return body.result
+  }
+}
+
+/** Internal transport for the built-in Google provider. */
+export class GeminiDecisionMapper extends DecisionMapper {
+  protected readonly protocol = 'gemini' as const
+
+  protected endpoint(base: string, model: string, apiKey?: string) {
+    if (!apiKey?.trim()) throw new ConfigurationError('A Google API key is required for decisions.')
+    const id = geminiDecisionModelId(model)
+    if (!id) {
+      throw new ConfigurationError('Expected gemini-decision-1 or gemini-decision-2.')
+    }
+    return { url: base + '/decisions', model: id }
+  }
+
+  protected unwrap(body: unknown): unknown {
+    if (!record(body) || !record(body.usage)) return body
+    const { total_input_tokens, total_output_tokens, total_tokens } = body.usage
+    return { ...body, usage: { input_tokens: total_input_tokens, output_tokens: total_output_tokens, total_tokens } }
   }
 }

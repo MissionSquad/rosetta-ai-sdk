@@ -18,7 +18,7 @@ export interface DecisionParams {
 }
 
 export type DecisionAnswer =
-  | { type: 'boolean'; probability: number }
+  | { type: 'boolean'; probability: number; confidence?: number }
   | { type: 'choice'; choice: string; confidence?: number; probabilities: Record<string, number> }
   | {
       type: 'score'

@@ -45,6 +45,7 @@ import { InferenceCall } from './inference-lifecycle'
 // Import Mappers and Interface
 import { IProviderMapper } from './mapping/base.mapper'
 import { AnthropicMapper } from './mapping/anthropic.mapper'
+import { GeminiDecisionMapper } from './mapping/systemone.mapper'
 import { GoogleMapper } from './mapping/google.mapper'
 import { GroqMapper } from './mapping/groq.mapper'
 import { OpenAIMapper } from './mapping/openai.mapper'
@@ -967,11 +968,31 @@ export class RosettaAI {
     }
   }
 
+  private decisionProvider(provider: ProviderKey) {
+    const registered = this.getMapper(provider)
+    if (provider !== Provider.Google) {
+      return { mapper: registered, config: this.customProviderConfigs.get(provider), apiKey: this.customApiKeys.get(provider) }
+    }
+    const options = this.config.providerOptions?.[Provider.Google]
+    if (options?.googleVertexAI) throw new UnsupportedFeatureError(provider, 'Gemini Developer API decisions on Vertex AI')
+    if (options?.googleApiVersion && options.googleApiVersion !== 'v1beta') {
+      throw new ConfigurationError('Gemini decisions require Google API version v1beta.')
+    }
+    // Keep the built-in Google generation mapper intact. Only decide() uses the Decisions REST API.
+    const config: CustomProviderConfig = {
+      providerKey: provider,
+      baseURL: 'https://generativelanguage.googleapis.com/v1beta',
+      defaultModel: this.config.defaultModels?.[Provider.Google],
+      mapper: GeminiDecisionMapper,
+      supportedFeatures: ['decide']
+    }
+    return { mapper: new GeminiDecisionMapper(config), config, apiKey: this.config.googleApiKey }
+  }
+
   /** Evaluate named questions without starting a generation or tool loop. */
   public async decide(params: DecisionParams): Promise<DecisionResult> {
     const { provider, signal } = params
-    const mapper = this.getMapper(provider)
-    const config = this.customProviderConfigs.get(provider)
+    const { mapper, config, apiKey } = this.decisionProvider(provider)
     if (!config?.supportedFeatures.includes('decide') || !mapper.executeDecision) {
       throw new UnsupportedFeatureError(provider, 'decide')
     }
@@ -982,7 +1003,7 @@ export class RosettaAI {
       signal?.throwIfAborted()
       const result = await mapper.executeDecision(
         { ...params, model },
-        this.customApiKeys.get(provider),
+        apiKey,
         { ...config, defaultTimeoutMs: config.defaultTimeoutMs ?? this.config.defaultTimeoutMs },
         call
       )
