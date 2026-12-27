@@ -1,5 +1,5 @@
 import { ConfigurationError, MappingError, ProviderAPIError } from '../errors'
-import type { CustomProviderConfig, DecisionParams, DecisionResult, ProviderUsageObserver } from '../types'
+import type { CustomProviderConfig, DecisionParams, DecisionResult, TokenUsage, ProviderUsageObserver } from '../types'
 import { serializeQuestions, answerFor } from '../core/mapping/systemone.mapper'
 import { mapTokenUsage } from '../core/mapping/common.utils'
 import { denseStrategy } from './tokens'
@@ -135,6 +135,8 @@ export class DecisionRegistry {
     })
     if (new TextEncoder().encode(serialized).length > 1048576)
       throw new ConfigurationError('Decision input exceeds 1 MiB.')
+    // Use the actual wire representation, including nulls for sparse array slots.
+    request.state = JSON.parse(serialized).state
     serializeQuestions(request.questions, 'systemone')
     if (
       request.state == null ||
@@ -175,31 +177,32 @@ export class DecisionRegistry {
         const plan = registry.prepare(input)
         if (!plan.calls.length) throw new ConfigurationError('Empty decision plan.')
         const responses = []
+        const cumulative: TokenUsage = {}
         await observer?.beforeDispatch()
         input.signal?.throwIfAborted()
         observer?.markDispatched()
         for (const call of plan.calls) {
           input.signal?.throwIfAborted()
-          responses.push(await transport(call, input.signal))
+          const raw = await transport(call, input.signal)
+          responses.push(raw)
+          if (observer) {
+            const usage = mapTokenUsage((raw as { usage?: unknown })?.usage, 'systemone')
+            if (!usage || usage.incomplete || usage.promptTokens === undefined || usage.completionTokens === undefined)
+              cumulative.incomplete = true
+            for (const key of ['promptTokens', 'completionTokens', 'totalTokens'] as const) {
+              const value = usage?.[key]
+              if (value === undefined) continue
+              const next = (cumulative[key] ?? 0) + value
+              if (Number.isSafeInteger(next)) cumulative[key] = next
+              else cumulative.incomplete = true
+            }
+            // Preserve known consumption even if the next call fails or is cancelled.
+            const final = responses.length === plan.calls.length && !cumulative.incomplete
+            observer.observeUsage({ ...cumulative }, final)
+          }
         }
         observer?.transportComplete()
         input.signal?.throwIfAborted()
-        // A failed validation must not erase actual provider usage.
-        if (observer) {
-          const snapshots = responses.map((raw) => mapTokenUsage((raw as { usage?: unknown })?.usage, 'systemone'))
-          if (
-            snapshots.every(
-              (u) => u && !u.incomplete && u.promptTokens !== undefined && u.completionTokens !== undefined
-            )
-          ) {
-            const promptTokens = snapshots.reduce((n, u) => n + u!.promptTokens!, 0)
-            const completionTokens = snapshots.reduce((n, u) => n + u!.completionTokens!, 0)
-            observer.observeUsage(
-              { promptTokens, completionTokens, totalTokens: promptTokens + completionTokens },
-              true
-            )
-          } else observer.observeUsage(undefined, true)
-        }
         const result = plan.score(responses)
         return { provider: this.provider, model: input.model, ...result }
       }

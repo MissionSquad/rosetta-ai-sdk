@@ -104,7 +104,7 @@ function canonical(value: unknown, pretty = false, depth = 0): string {
   check(depth < 100)
   if (value && typeof value === 'object') {
     const array = Array.isArray(value)
-    const pairs = Object.entries(value)
+    const pairs = Object.entries(array ? Array.from(value, (item) => item ?? null) : value)
     if (!array && !pretty) pairs.sort(([a], [b]) => ordered(a, b))
     const pad = pretty && pairs.length ? '\n' + '  '.repeat(depth) : ''
     const next = pad ? pad + '  ' : ''

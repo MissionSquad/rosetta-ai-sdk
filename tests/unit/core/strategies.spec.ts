@@ -195,3 +195,49 @@ test('a registered application strategy owns its scoring logic and receives an i
   expect(questions.ok!.instructions).toBe('OK?')
   expect(() => r.prepare({ ...input, state: { value: NaN } })).toThrow()
 })
+
+test.each(['failure', 'abort', 'partial'] as const)('keeps observed usage on %s across dispatches', async (mode) => {
+  const finish = jest.fn(async () => undefined)
+  const controller = new AbortController()
+  let count = 0
+  const mapper = registry().mapper(async ({ body }) => {
+    count++
+    if (count === 2 && mode === 'failure') throw Error('worker unavailable')
+    if (mode === 'abort') controller.abort()
+    return { ...result(body), usage: count === 1 ? { prompt_tokens: 7, completion_tokens: 1 } : { prompt_tokens: 5 } }
+  })
+  const api = new RosettaAI({
+    inferenceLifecycle: { admit: async () => ({ finish }) },
+    customProviders: [
+      {
+        providerKey: 'test-strategy',
+        mapper,
+        supportedFeatures: ['decide'],
+        apiKey: 'fixture',
+        baseURL: 'https://example.invalid'
+      }
+    ]
+  })
+  const run = api.decide({
+    ...request,
+    signal: controller.signal,
+    questions: Object.fromEntries(Array.from({ length: 9 }, (_, i) => ['k' + i, request.questions.ok!]))
+  })
+  if (mode === 'partial') await run
+  else await expect(run).rejects.toThrow()
+  expect(finish).toHaveBeenCalledWith(
+    expect.objectContaining({
+      usageComplete: false,
+      usage: expect.objectContaining({ promptTokens: mode === 'partial' ? 12 : 7, completionTokens: 1 })
+    })
+  )
+  expect(count).toBe(mode === 'abort' ? 1 : 2)
+})
+test('canonical state preserves empty array slots as null', () => {
+  const strategy = denseStrategy({ ...config, strategy: 'lg', frames: { boolean: ['', '', '', '', ''] } }, encode)
+  const state = [1, 2, 3]
+  delete state[1]
+  const { calls } = strategy.prepare({ ...request, questions: { ok: request.questions.ok! }, state })
+  const prompt = (calls[0]!.body.prompt as number[][])[0]!
+  expect(String.fromCharCode(...prompt)).toContain('[1,null,3]')
+})
