@@ -24,7 +24,7 @@ function text(value: unknown): value is string {
 
 type Protocol = 'systemone' | 'workers' | 'gemini'
 
-function serializeQuestions(questions: Request['questions'], protocol: Protocol, shared?: string) {
+export function serializeQuestions(questions: Request['questions'], protocol: Protocol, shared?: string) {
   if (!record(questions) || !Object.keys(questions).length)
     throw new ConfigurationError('Decision questions are required.')
   if (protocol === 'gemini' && Object.keys(questions).length > 1000) {
@@ -87,7 +87,7 @@ function probability(value: unknown): value is number {
   return typeof value === 'number' && value >= 0 && value <= 1
 }
 
-function answerFor(question: DecisionQuestion, answer: unknown, protocol: Protocol): DecisionAnswer {
+export function answerFor(question: DecisionQuestion, answer: unknown, protocol: Protocol): DecisionAnswer {
   const invalid = new MappingError('Invalid decision answer.')
   if (!record(answer)) throw invalid
   const expected = question.type === 'boolean' ? 'noul' : question.type

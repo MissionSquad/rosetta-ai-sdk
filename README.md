@@ -1692,3 +1692,46 @@ Please adhere to the established code style and architectural patterns.
 ## License
 
 This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+
+## Opt-in decision strategies (1.28)
+
+Use a separate `DecisionRegistry` for each trusted provider. Each strategy prepares ordered worker calls and decodes their scores. The application supplies the transport. Existing `SystemOneMapper`, Gemini and Workers providers are unchanged.
+
+1. Export a v1 bundle using UMFT's `export-decision` command. Pin the printed manifest SHA-256 separately from the files. Bind the worker revision independently. A recipe cannot attest the deployed weights.
+2. Load only **decision.json**, **tokenizer.json** and **tokenizer_config.json** as byte arrays from trusted local storage. Native Clef needs just the first file. Instantiate a tokenizer once per dense bundle. The example uses optional `@huggingface/tokenizers` 0.1.3 in the application. Rosetta imports neither tokenizer packages nor checkpoint code.
+3. Register a mapper with the existing custom provider API. Supply a private, authenticated transport which returns parsed JSON. It owns endpoint selection, credentials, per-call authorization and deadlines, response size limits, cancellation and redirect policy. Keep worker-only routes inaccessible to end users.
+
+```ts
+import { DecisionRegistry, loadDecisionBundle, RosettaAI } from '@missionsquad/rosetta-ai'
+import type { DecisionAssets, DecisionTransport } from '@missionsquad/rosetta-ai'
+import { Tokenizer } from '@huggingface/tokenizers'
+
+async function client(files: DecisionAssets, trustedDigest: string, post: DecisionTransport) {
+  const { model, strategy } = await loadDecisionBundle(files, trustedDigest, (json, config) => {
+    const tokenizer = new Tokenizer(json, config)
+    return text => tokenizer.encode(text, { add_special_tokens: false }).ids
+  })
+  const registry = new DecisionRegistry().register(model, strategy)
+  return new RosettaAI({
+    customProviders: [{
+      providerKey: 'private-decisions',
+      defaultModel: model,
+      supportedFeatures: ['decide'],
+      mapper: registry.mapper(post)
+    }]
+  })
+}
+```
+
+4. Call `clientInstance.decide` with provider `private-decisions`, text or JSON state and named boolean, choice or score questions. Before activation compare the prepared requests and probability distributions against the reference codec. `registry.prepare(input)` also exposes `calls` and `score(responses)` for hosts that already manage the lifecycle. Pass responses in call order. Treat every failure as unresolved.
+
+| Strategy | Scoring | Worker path |
+| --- | --- | --- |
+| clef | Native joint head, zero generated tokens | /v1/systemone |
+| lg | Up to eight branches per batch with candidate log probabilities and a nine-bin boolean rubric | /v1/completions |
+| intern | Joint marker positions, up to 16 questions and 62 options each, Node Buffer for NPY | /inference/v1/generate |
+| generic | Experimental next-token selection with up to 62 labels by default, fixture-tested only | /v1/completions |
+
+The registry folds shared instructions into each question exactly once. Use nonnumeric IDs to preserve insertion order across languages. Represent large identifiers as strings. JSON numbers lose distinctions like 1 versus 1.0 in JavaScript. Dense results report prompt tokens and zero visible completions. The inference lifecycle separately records worker usage when supplied. One logical decision may dispatch multiple requests. Apply worker access checks on each call.
+
+For a **custom prompt builder**, register `nextTokenStrategy(encode, builder)`. The builder receives a request, question ID and ordered ID/description pairs. Return the prompt text ending at the scoring position and one symbol per option. Each appended symbol must preserve the tokenized prefix and add exactly one distinct token. Boolean order is no, yes. For other scoring rules register a trusted `DecisionStrategy` implementing `prepare`. Registry bindings are explicit. A bundle cannot select executable code or silently fall back to generic inference.
