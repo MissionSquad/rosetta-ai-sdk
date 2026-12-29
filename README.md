@@ -534,6 +534,52 @@ try {
 }
 ```
 
+### Declarative decision bundles
+
+`loadDecisionBundle(files, trustedSha256, tokenizerFactory)` accepts both existing
+version 1 bundles and version 2 `decision.json` manifests. Version 2 describes
+readout behavior explicitly, so an arbitrary model name can use either readout
+mode. The caller supplies local tokenizer assets and an encoder factory. No
+model or tokenizer downloads occur.
+
+A version 2 manifest has exactly `version: 2`, `model`, `assets`, `maxLength`,
+`temperature` and `readout`. `assets` contains lowercase SHA-256 digests for
+`tokenizer.json` and `tokenizer_config.json`. The trusted manifest digest must
+come from deployment configuration. Unknown fields and invalid specifications
+are rejected before constructing the tokenizer. Version 1 behavior is preserved.
+
+- `readout.mode: "markers"` uses exactly `marker`, `symbols`, `prefix`, `middle`,
+  `suffix`, `binary`, `heading`, `question` and `option`. The prompt combines
+  `prefix`, ordered state JSON with two-space indentation, `heading`, rendered
+  question/option lines, `middle`, a four-space JSON answer skeleton, and `suffix`.
+  `question` requires `{id}` and `{instruction}`. The `option` line requires `{symbol}`,
+  `{key}` and `{description}`. Substitution happens once, preserving braces in
+  input data. Other braces in these two templates are rejected. `binary` gives
+  the two boolean descriptions in false/true order. The marker and each symbol
+  must encode as single tokens, with distinct symbol IDs. Markers score at the preceding token
+  position. At most 16 questions are supported.
+- `readout.mode: "branches"` uses exactly `choice`, `boolean`, `score` and
+  `longScore` rules. Each rule has `parts`, `fields`, `symbols`, `weights` and
+  `clamp`. Interleave `parts` with `fields`, requiring one more part than field.
+  Fields may repeat in any order. The `instructions` field is the compact JSON array of
+  question instructions, `state` is sorted compact JSON, `instruction` is the
+  current question text, and `options` is the sorted compact JSON array of
+  `{answer, description, label}` objects in answer order. A score uses `longScore`
+  when its answer count exceeds the `score` symbol count. Each question supports
+  at most 50 answers and requires distinct single continuation tokens. Both modes
+  support at most 16 questions. Boolean
+  rules use two symbols, or supply one weight in [0, 1] per symbol and a two-value
+  clamp with `0 < low < high < 1`. Weighted booleans average weights using
+  softmax at temperature 1, clamp, then apply the manifest temperature to the
+  resulting binary log distribution. Other rules require empty weights/clamp.
+
+Symbols must be 2–62 unique printable nonspace ASCII characters. Templates are
+limited to 65,536 characters. Marker templates allow at most 32 slots each and branch rules at most 32 fields. Context limits
+are checked without truncation. Ordinary scores use softmax at the manifest
+temperature. Rosetta accepts its standard choice, boolean and score questions.
+Boolean questions do not accept custom criteria. Register the returned strategy
+with `DecisionRegistry` and use its injected transport as for version 1 bundles.
+
 ### Decision models
 
 Use `decide()` for named questions about text or JSON. The call returns probabilities

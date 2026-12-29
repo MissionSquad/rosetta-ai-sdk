@@ -1,7 +1,14 @@
 import type { DecisionQuestion, DecisionAnswer } from '../types'
 import type { DecisionPlan, ScoringCall } from './index'
 import { MappingError } from '../errors'
-type Field = { id: string; question: DecisionQuestion; ids: number[]; nine?: boolean }
+type Field = {
+  id: string
+  question: DecisionQuestion
+  ids: number[]
+  nine?: boolean
+  weights?: number[]
+  clamp?: number[]
+}
 export type Slot = Field & { tokens: number[] }
 function check(condition: unknown): asserts condition {
   if (!condition) throw new MappingError('Invalid or incomplete decision scores.')
@@ -12,10 +19,14 @@ function softmax(scores: number[], temperature: number) {
   const total = weights.reduce((a, b) => a + b, 0)
   return weights.map((x) => x / total)
 }
-function answer({ ids, question: q, nine }: Field, scores: number[], temperature: number): DecisionAnswer {
+function answer({ ids, question: q, nine, weights, clamp }: Field, scores: number[], temperature: number): DecisionAnswer {
   check(scores.length === ids.length && scores.every((v) => Number.isFinite(v) && v > -9999))
-  if (nine) {
-    const yes = Math.min(0.99, Math.max(0.01, softmax(scores, 1).reduce((a, b, i) => a + b * i, 0) / 8))
+  if (nine || weights?.length) {
+    const distribution = softmax(scores, 1)
+    const expected = weights?.length
+      ? distribution.reduce((a, b, i) => a + b * weights[i]!, 0)
+      : distribution.reduce((a, b, i) => a + b * i, 0) / 8
+    const yes = Math.min(clamp?.[1] ?? 0.99, Math.max(clamp?.[0] ?? 0.01, expected))
     scores = [Math.log1p(-yes), Math.log(yes)]
   }
   const p = softmax(scores, temperature)
