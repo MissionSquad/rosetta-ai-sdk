@@ -16,7 +16,7 @@ export type PromptBuilder = (
 function check(ok: unknown): asserts ok {
   if (!ok) throw new ConfigurationError('Incompatible decision prompt, candidate tokens or context limit.')
 }
-function options(q: DecisionQuestion, binary = ['No', 'Yes']): [string, string][] {
+export function options(q: DecisionQuestion, binary = ['No', 'Yes']): [string, string][] {
   if (q.type === 'boolean')
     return [
       ['no', binary[0]!],
@@ -29,7 +29,7 @@ function frame(f: Frames, key: string, ...fields: string[]) {
   check(Array.isArray(parts) && parts.length === fields.length + 1 && parts.every((x) => typeof x === 'string'))
   return parts.reduce((text, part, i) => text + part + (fields[i] ?? ''), '')
 }
-function single(encode: TokenEncoder, text: string, prefix: number[], symbol: string) {
+export function single(encode: TokenEncoder, text: string, prefix: number[], symbol: string) {
   const tokens = encode(text + symbol)
   return tokens.length === prefix.length + 1 && prefix.every((id, i) => tokens[i] === id) ? tokens.at(-1) : undefined
 }
@@ -100,7 +100,7 @@ function ordered(a: string, b: string) {
 }
 // Match the Python reference on JSON values representable in both runtimes.
 // LG sorts state keys compactly. Intern keeps input order and two-space indents.
-function canonical(value: unknown, pretty = false, depth = 0): string {
+export function canonical(value: unknown, pretty = false, depth = 0): string {
   check(depth < 100)
   if (value && typeof value === 'object') {
     const array = Array.isArray(value)

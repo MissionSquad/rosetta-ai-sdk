@@ -3,6 +3,7 @@ import type { CustomProviderConfig, DecisionParams, DecisionResult, TokenUsage, 
 import { serializeQuestions, answerFor } from '../core/mapping/systemone.mapper'
 import { mapTokenUsage } from '../core/mapping/common.utils'
 import { denseStrategy } from './tokens'
+import { validateReadout, readoutStrategy } from './readout'
 
 export type DecisionInput = DecisionParams & { model: string }
 export type ScoringCall = {
@@ -56,7 +57,25 @@ function nativeStrategy(): DecisionStrategy {
   }
 }
 
-async function verify(bytes: Uint8Array, expected: string) {
+function uniqueManifestKeys(text: string) {
+  const stack: (Set<string> | null)[] = []
+  // JSON.parse already checked syntax. Quoted strings consume escaped delimiters.
+  const tokens = /"(?:\\.|[^"\\])*"|[{}\[\]]/g
+  for (const match of text.matchAll(tokens)) {
+    const token = match[0]
+    if (token === '{') stack.push(new Set())
+    else if (token === '[') stack.push(null)
+    else if (token === '}' || token === ']') stack.pop()
+    else if (/^\s*:/.test(text.slice(match.index! + token.length))) {
+      const key = JSON.parse(token) as string
+      const keys = stack.at(-1)!
+      if (!keys || keys.has(key)) throw new ConfigurationError('Duplicate decision specification key.')
+      keys.add(key)
+    }
+  }
+}
+
+async function verify(bytes: Uint8Array, expected: string, manifest = false) {
   if (
     !(bytes instanceof Uint8Array) ||
     bytes.length > 64000000 ||
@@ -69,12 +88,27 @@ async function verify(bytes: Uint8Array, expected: string) {
     n.toString(16).padStart(2, '0')
   ).join('')
   if (digest !== expected) throw new ConfigurationError('Decision asset checksum mismatch.')
-  return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(copy))
+  const text = new TextDecoder('utf-8', { fatal: true }).decode(copy)
+  const parsed = JSON.parse(text)
+  if (manifest && parsed?.version === 2) {
+    if (bytes.length > 1048576) throw new ConfigurationError('Decision specification exceeds 1 MiB.')
+    uniqueManifestKeys(text)
+  }
+  return parsed
 }
 
 /** The expected digest comes from trusted deployment configuration, never from the bundle. */
 export async function loadDecisionBundle(files: DecisionAssets, expected: string, factory?: TokenizerFactory) {
-  const spec = await verify(files['decision.json']!, expected)
+  const spec = await verify(files['decision.json']!, expected, true)
+  if (spec?.version === 2) {
+    const validated = validateReadout(spec)
+    if (!factory) throw new ConfigurationError('A local tokenizer factory is required.')
+    const encode = factory(
+      await verify(files['tokenizer.json']!, validated.assets['tokenizer.json']!),
+      await verify(files['tokenizer_config.json']!, validated.assets['tokenizer_config.json']!)
+    )
+    return { model: validated.model, strategy: readoutStrategy(validated, encode) }
+  }
   if (
     spec?.version !== 1 ||
     typeof spec.model !== 'string' ||
